@@ -1,0 +1,86 @@
+// server.js (demo /spin)
+const express = require('express');
+const crypto = require('crypto');
+
+const app = express();
+app.use(express.json());
+
+const PORT = process.env.PORT || 3000;
+const SPIN_SECRET = process.env.SPIN_SECRET;
+if (!SPIN_SECRET) {
+  console.warn('WARNING: SPIN_SECRET no definido. Establece SPIN_SECRET en Render (Environment).');
+}
+
+// Demo: usuario en memoria (cambia/usa DB en producción)
+const users = { "user1": { balance: 1000 } };
+
+// Reels y paytable (ajusta para tu economía)
+const reels = [
+  ["A","A","A","B","B","C","D","E"],
+  ["A","A","B","B","B","C","D","E"],
+  ["A","B","B","C","C","D","E","E"]
+];
+const paytable = {
+  "A,A,A": 100,
+  "B,B,B": 40,
+  "C,C,C": 20,
+  "D,D,D": 10,
+  "E,E,E": 5
+};
+
+function secureRandomInt(max) {
+  return crypto.randomInt(0, max);
+}
+function signPayload(payload) {
+  if (!SPIN_SECRET) return null;
+  const h = crypto.createHmac('sha256', SPIN_SECRET);
+  h.update(JSON.stringify(payload));
+  return h.digest('hex');
+}
+
+app.get('/', (req, res) => {
+  res.send('🎰 Servidor de slots funcionando. Usa POST /spin con JSON {userId, bet}');
+});
+
+app.get('/balance/:userId', (req, res) => {
+  const uid = req.params.userId;
+  const user = users[uid];
+  if (!user) return res.status(404).json({error:'usuario no encontrado'});
+  res.json({userId: uid, balance: user.balance});
+});
+
+app.post('/spin', (req, res) => {
+  const { userId, bet } = req.body;
+  if (!userId || typeof bet !== 'number' || bet <= 0) {
+    return res.status(400).json({ error: 'userId y bet (número) son requeridos' });
+  }
+  const user = users[userId];
+  if (!user) return res.status(404).json({ error: 'usuario no encontrado' });
+  if (user.balance < bet) return res.status(400).json({ error: 'saldo insuficiente' });
+
+  const result = reels.map(r => r[secureRandomInt(r.length)]);
+  const key = result.join(',');
+  const multiplier = paytable[key] || 0;
+  const payout = bet * multiplier;
+
+  user.balance = user.balance - bet + payout;
+
+  const event = {
+    userId,
+    timestamp: new Date().toISOString(),
+    bet,
+    result,
+    multiplier,
+    payout,
+    balanceAfter: user.balance,
+    seed: crypto.randomBytes(16).toString('hex')
+  };
+
+  const signature = signPayload(event);
+
+  console.log('SPIN_EVENT', event); // en producción guarda en DB append-only
+
+  return res.json({ ok: true, event, signature });
+});
+
+app.listen(PORT, ()=> console.log(`Servidor corriendo en puerto ${PORT}`));
